@@ -1,0 +1,4 @@
+.venv/
+chip-info/.pio/
+micropython-apps/firmware/
+micropython-apps/secrets.py
