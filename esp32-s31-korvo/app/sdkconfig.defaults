@@ -1,0 +1,39 @@
+# ESP32-S31-Korvo-1: 16 MB flash, 16 MB PSRAM
+CONFIG_IDF_TARGET="esp32s31"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_SPIRAM=y
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192
+
+# LVGL: GIF decoder and the fonts the UI uses
+CONFIG_LV_USE_GIF=y
+CONFIG_LV_FONT_MONTSERRAT_16=y
+CONFIG_LV_FONT_MONTSERRAT_20=y
+CONFIG_LV_FONT_MONTSERRAT_28=y
+CONFIG_LV_FONT_MONTSERRAT_40=y
+CONFIG_LV_USE_FONT_COMPRESSED=n
+
+# Board package draws via two internal-RAM buffers: 100 rows x2 did not fit
+CONFIG_BSP_LCD_DRAW_BUF_HEIGHT=40
+
+# LVGL allocates through malloc so big buffers (GIF frames) land in PSRAM.
+# The built-in pool is only 64 KB, too small for a single GIF frame.
+CONFIG_LV_USE_CLIB_MALLOC=y
+# LVGL warnings on the serial console
+CONFIG_LV_USE_LOG=y
+CONFIG_LV_LOG_LEVEL_WARN=y
+CONFIG_LV_LOG_PRINTF=y
+
+# Photo frame: use the bundled JPEG decoder with table-driven Huffman decoding
+# instead of the slower one in ROM (+65 KB RAM while a photo is being decoded)
+CONFIG_JD_USE_ROM=n
+CONFIG_JD_FASTDECODE_TABLE=y
+
+# Faster GIF decoding (+16 KB RAM)
+CONFIG_LV_GIF_CACHE_DECODE_DATA=y
+
+# Settings > File drop shows its address as a QR code
+CONFIG_LV_USE_QRCODE=y
+# Phone browsers send long request headers
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=2048

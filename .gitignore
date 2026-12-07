@@ -1,4 +1,5 @@
 .venv/
 chip-info/.pio/
-micropython-apps/firmware/
-micropython-apps/secrets.py
+esp32-c6/micropython-apps/firmware/
+esp32-c6/micropython-apps/secrets.py
+esp32-s31-korvo/firmware/

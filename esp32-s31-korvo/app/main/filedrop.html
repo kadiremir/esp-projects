@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>File drop</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --bg:#0a0e22; --panel:#151a38; --line:#2a3160; --text:#eef1ff; --dim:#9aa3c7; --a:#7c5cff; --b:#3b82f6; --ok:#34d399; --bad:#fb7185; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:20px 16px 48px; }
+  header { display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+  h1 { font-size:28px; margin:0; }
+  h2 { font-size:13px; letter-spacing:.12em; text-transform:uppercase; color:var(--dim); margin:28px 4px 8px; font-weight:600; }
+  #space { color:var(--dim); margin:0; }
+  .drop { margin-top:16px; padding:28px 16px 20px; text-align:center; background:var(--panel); border:2px dashed var(--line); border-radius:22px; }
+  .drop.over { border-color:var(--a); background:#1b2148; }
+  .drop p { margin:0; }
+  .big { font-size:19px; font-weight:600; }
+  .hint { color:var(--dim); font-size:14px; }
+  button { font:inherit; color:var(--text); border:0; border-radius:999px; cursor:pointer; }
+  .primary { margin:16px 0 8px; padding:13px 30px; font-weight:600; background:linear-gradient(135deg,var(--a),var(--b)); }
+  .check { display:inline-flex; gap:8px; align-items:center; margin-top:18px; color:var(--dim); font-size:14px; text-align:left; }
+  .check input { width:18px; height:18px; flex:none; accent-color:var(--a); }
+  .alert { margin:16px 0 0; padding:12px 16px; border-radius:14px; background:#3a1626; color:#ffd5dc; }
+  ul { list-style:none; margin:0; padding:0; background:var(--panel); border-radius:18px; overflow:hidden; }
+  li { display:flex; align-items:center; gap:12px; padding:11px 14px; border-top:1px solid #1f2550; flex-wrap:wrap; }
+  li:first-child { border-top:0; }
+  li.empty { color:var(--dim); }
+  .name { flex:1 1 140px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text); text-decoration:none; }
+  a.name:hover { text-decoration:underline; }
+  .size, .state { color:var(--dim); font-size:14px; white-space:nowrap; }
+  .del { padding:6px 14px; font-size:14px; background:var(--line); }
+  .del:hover { background:#a02c4c; }
+  .state.ok { color:var(--ok); }
+  .state.bad { color:var(--bad); white-space:normal; }
+  .bar { flex:1 0 100%; height:4px; border-radius:2px; background:var(--line); overflow:hidden; }
+  .bar i { display:block; height:100%; width:0; background:linear-gradient(90deg,var(--a),var(--b)); transition:width .15s; }
+  .count { color:var(--dim); font-weight:400; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>File drop</h1>
+    <p id="space"></p>
+  </header>
+
+  <section class="drop" id="drop">
+    <p class="big">Send photos and GIFs to the device</p>
+    <button class="primary" id="pick" type="button">Choose files</button>
+    <p class="hint">or drag them onto this page</p>
+    <input id="input" type="file" accept="image/*,.heic,.heif" multiple hidden>
+    <label class="check"><input id="shrink" type="checkbox" checked> Resize photos to fit the screen (recommended)</label>
+  </section>
+
+  <p class="alert" id="alert" hidden></p>
+
+  <section id="queue" hidden>
+    <h2>Sending</h2>
+    <ul id="jobs"></ul>
+  </section>
+
+  <section>
+    <h2>Photos <span class="count" id="nphotos"></span></h2>
+    <ul id="photos"></ul>
+  </section>
+  <section>
+    <h2>GIFs <span class="count" id="ngifs"></span></h2>
+    <ul id="gifs"></ul>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const LIMIT = { photos: 10 * 1048576, gifs: 8 * 1048576 };   // same as the device's limits
+const BOX_W = 800, BOX_H = 480;                              // the screen: shown 1:1, decodes fast
+const names = { photos: [], gifs: [] };                      // what is on the card now
+const queue = [];
+let working = false;
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+function size(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
+function gb(n) { return (n / 1e9).toFixed(1) + ' GB'; }
+function nameOf(id) { try { return decodeURIComponent(id); } catch (e) { return id.replace(/%[0-9A-F]{2}/g, '?'); } }
+function warn(text) { $('alert').textContent = text; $('alert').hidden = !text; }
+
+// ---- what is on the card ----
+
+async function refresh() {
+  let data;
+  try {
+    const r = await fetch('/api/list', { cache: 'no-store' });
+    if (!r.ok) throw 0;
+    data = await r.json();
+  } catch (e) {
+    warn("Can't reach the device. Check that File drop is still switched on in Settings.");
+    return;
+  }
+  warn(data.card ? '' : 'There is no SD card in the device.');
+  $('space').textContent = data.card ? gb(data.free) + ' free of ' + gb(data.total) : '';
+  for (const dir of ['photos', 'gifs']) show(dir, data[dir]);
+}
+
+function show(dir, list) {
+  list.forEach(f => f.name = nameOf(f.id));
+  list.sort((a, b) => a.name.toLowerCase() < b.name.toLowerCase() ? -1 : 1);
+  names[dir] = list.map(f => f.name);
+  $('n' + dir).textContent = list.length ? '(' + list.length + ')' : '';
+  const ul = $(dir);
+  ul.replaceChildren();
+  if (!list.length) ul.append(el('li', 'empty', 'Nothing here yet'));
+  for (const f of list) {
+    const li = el('li');
+    const a = el('a', 'name', f.name);
+    a.href = '/file?dir=' + dir + '&id=' + f.id;
+    a.target = '_blank';
+    const del = el('button', 'del', 'Delete');
+    del.type = 'button';
+    del.onclick = async () => {
+      if (!confirm('Delete ' + f.name + ' from the device?')) return;
+      del.disabled = true;
+      try { await fetch('/api/delete?dir=' + dir + '&id=' + f.id, { method: 'POST' }); } catch (e) {}
+      refresh();
+    };
+    li.append(a, el('span', 'size', size(f.size)), del);
+    ul.append(li);
+  }
+}
+
+// ---- sending ----
+
+function add(list) {
+  for (const file of list) {
+    const gif = file.type === 'image/gif' || /\.gif$/i.test(file.name);
+    const job = { file, dir: gif ? 'gifs' : 'photos', li: el('li'), state: el('span', 'state', 'Waiting'), fill: el('i') };
+    const bar = el('div', 'bar');
+    bar.append(job.fill);
+    job.li.append(el('span', 'name', file.name), job.state, bar);
+    $('jobs').append(job.li);
+    queue.push(job);
+  }
+  $('queue').hidden = !$('jobs').children.length;
+  run();
+}
+
+async function run() {
+  if (working) return;
+  working = true;
+  while (queue.length) {
+    const job = queue.shift();
+    try {
+      await send(job);
+      job.state.textContent = 'Sent';
+      job.state.className = 'state ok';
+      job.fill.style.width = '100%';
+    } catch (e) {
+      job.state.textContent = e.message;
+      job.state.className = 'state bad';
+      job.fill.style.width = '0';
+    }
+  }
+  working = false;
+  refresh();
+}
+
+async function send(job) {
+  let body = job.file, ext = '.gif';
+  if (job.dir === 'photos') {
+    ext = '.jpg';
+    if ($('shrink').checked || isHeic(job.file)) {        // HEIC is always converted
+      job.state.textContent = 'Resizing';
+      body = await shrink(job.file, job);
+    } else if (job.file.type !== 'image/jpeg') {
+      throw new Error('Only JPEG photos can be sent as they are. Turn resizing on.');
+    }
+  }
+  if (body.size > LIMIT[job.dir]) throw new Error('Too large (the limit is ' + size(LIMIT[job.dir]) + ')');
+  const name = freeName(job.dir, job.file.name, ext);
+  job.state.textContent = 'Sending';
+  await post('/api/upload?dir=' + job.dir + '&name=' + encodeURIComponent(name), body,
+             part => job.fill.style.width = Math.round(part * 100) + '%');
+  names[job.dir].push(name);
+}
+
+// A name the device accepts that is not on the card yet: "image.jpg", "image-2.jpg", ...
+function freeName(dir, original, ext) {
+  const base = original.replace(/\.[^.]*$/, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._]+/, '').slice(0, 50) || 'file';
+  const taken = new Set(names[dir].map(n => n.toLowerCase()));
+  let name = base + ext;
+  for (let i = 2; taken.has(name.toLowerCase()); i++) name = base + '-' + i + ext;
+  return name;
+}
+
+function isHeic(file) { return /^image\/hei[cf]/i.test(file.type) || /\.hei[cf]$/i.test(file.name); }
+
+// Redraws a photo no larger than BOX_W x BOX_H and saves it as a plain JPEG.
+// That also turns it the right way up and converts formats the device cannot read.
+async function shrink(file, job) {
+  let pic;
+  try {
+    pic = await openNative(file);
+  } catch (e) {
+    if (!isHeic(file)) throw new Error("This browser can't open that picture");
+    job.state.textContent = 'Converting HEIC';           // e.g. Chrome: decode it here instead
+    try {
+      const heicTo = await heicDecoder();
+      pic = await heicTo({ blob: file, type: 'bitmap' });
+    } catch (e2) {
+      if (e2 && e2.message === 'load') throw new Error("Couldn't load the HEIC converter from the device");
+      console.error('HEIC conversion failed', e2);
+      const why = e2 && (e2.message || (typeof e2 === 'string' ? e2 : '')) || '';
+      throw new Error("This HEIC photo couldn't be converted" + (why ? ' (' + why + ')' : ''));
+    }
+    job.state.textContent = 'Resizing';
+  }
+  try {
+    const w = pic.naturalWidth || pic.width, h = pic.naturalHeight || pic.height;
+    const k = Math.min(1, BOX_W / w, BOX_H / h);
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(w * k));
+    c.height = Math.max(1, Math.round(h * k));
+    const g = c.getContext('2d');
+    g.fillStyle = '#000';
+    g.fillRect(0, 0, c.width, c.height);
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(pic, 0, 0, c.width, c.height);
+    const blob = await new Promise(done => c.toBlob(done, 'image/jpeg', 0.92));
+    if (!blob) throw 0;
+    return blob;
+  } catch (e) {
+    throw new Error("This browser can't open that picture");
+  } finally {
+    if (pic.url) URL.revokeObjectURL(pic.url);
+    if (pic.close) pic.close();                            // ImageBitmap from the HEIC decoder
+  }
+}
+
+// Opens a picture with the browser's own decoders (Safari reads HEIC itself).
+async function openNative(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    img.url = url;                                         // freed once it has been drawn
+    return img;
+  } catch (e) {
+    URL.revokeObjectURL(url);
+    throw e;
+  }
+}
+
+// Loads the HEIC decoder (about 800 KB, served by the device) the first time it is needed.
+let heicLoading;
+function heicDecoder() {
+  return heicLoading ||= new Promise((ok, fail) => {
+    const s = document.createElement('script');
+    s.src = '/heic.js';
+    s.onload = () => window.HeicTo ? ok(window.HeicTo) : fail(new Error('load'));
+    s.onerror = () => { heicLoading = null; s.remove(); fail(new Error('load')); };
+    document.head.append(s);
+  });
+}
+
+function post(url, body, onProgress) {
+  return new Promise((ok, fail) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', url);
+    x.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
+    x.onload = () => x.status === 200 ? ok() : fail(new Error(x.responseText || 'The device refused the file'));
+    x.onerror = () => fail(new Error("Couldn't reach the device"));
+    x.send(body);
+  });
+}
+
+// ---- wiring ----
+
+$('pick').onclick = () => $('input').click();
+$('input').onchange = e => { add([...e.target.files]); e.target.value = ''; };
+addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); });
+addEventListener('dragleave', () => $('drop').classList.remove('over'));
+addEventListener('drop', e => {
+  e.preventDefault();
+  $('drop').classList.remove('over');
+  add([...e.dataTransfer.files].filter(f => f.type.startsWith('image/') || isHeic(f)));
+});
+refresh();
+</script>
+</body>
+</html>
